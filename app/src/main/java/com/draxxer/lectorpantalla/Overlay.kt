@@ -159,9 +159,17 @@ class Overlay(
     }
 
     private var auto = false
+    private var downloading = false
+
+    /** Mientras se descarga un idioma, la burbuja muestra un reloj de arena. */
+    fun setDownloading(on: Boolean) {
+        downloading = on
+        refreshBubble()
+    }
 
     private fun refreshBubble() {
         when {
+            downloading -> { bubble.text = "⏳"; bubbleBg.setColor(Color.parseColor("#9DBDB2")) }
             auto -> { bubble.text = "▶"; bubbleBg.setColor(amber) }
             layerShown -> { bubble.text = "✕"; bubbleBg.setColor(Color.WHITE) }
             else -> { bubble.text = "Aa"; bubbleBg.setColor(aqua) }

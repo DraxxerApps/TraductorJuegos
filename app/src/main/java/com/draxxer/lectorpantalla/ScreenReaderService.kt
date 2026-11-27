@@ -29,6 +29,8 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.IntentCompat
+import com.google.android.gms.tasks.Task
+import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.languageid.LanguageIdentification
 import com.google.mlkit.nl.languageid.LanguageIdentificationOptions
@@ -268,6 +270,48 @@ class ScreenReaderService : Service(), TextToSpeech.OnInitListener {
     )
     private val translators = HashMap<String, Translator>()
     private val readyModels = HashSet<String>()
+    /** Descargas en curso: todos los textos del mismo idioma esperan a la misma. */
+    private val downloads = HashMap<String, Task<Void>>()
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+
+    /**
+     * Se asegura de que el idioma está descargado, una sola vez por idioma.
+     * Para traducir hacen falta dos diccionarios: el del idioma original y el español.
+     */
+    private fun ensureModel(src: String, name: String, tr: Translator): Task<Void> {
+        if (src in readyModels) return Tasks.forResult<Void>(null)
+        downloads[src]?.let { return it }
+
+        var noticed = false
+        val notice = Runnable {
+            noticed = true
+            overlay?.setDownloading(true)
+            toast("Descargando $name y español para traducir (solo la primera vez, puede tardar 1-2 minutos)…")
+        }
+        val slow = Runnable {
+            toast("La descarga de $name sigue en marcha. Comprueba tu conexión; con Wi-Fi va mejor.")
+        }
+        main.postDelayed(notice, 800)
+        main.postDelayed(slow, 60_000)
+
+        val task = tr.downloadModelIfNeeded(DownloadConditions.Builder().build())
+            .addOnSuccessListener {
+                readyModels.add(src)
+                if (noticed) toast("$name listo. Ya puedes traducir.")
+            }
+            .addOnFailureListener { e ->
+                toast("No se pudo descargar $name: ${e.message ?: e.javaClass.simpleName}")
+            }
+            .addOnCompleteListener {
+                main.removeCallbacks(notice)
+                main.removeCallbacks(slow)
+                downloads.remove(src)
+                overlay?.setDownloading(downloads.isNotEmpty())
+            }
+        downloads[src] = task
+        return task
+    }
 
     private fun langName(code: String): String =
         Locale.forLanguageTag(code).getDisplayLanguage(Locale("es", "ES"))
@@ -291,23 +335,16 @@ class ScreenReaderService : Service(), TextToSpeech.OnInitListener {
                     )
                 }
                 val name = langName(code)
-                val notice = Runnable {
-                    Toast.makeText(this, "Descargando $name para traducir (solo la primera vez)…", Toast.LENGTH_LONG).show()
-                }
-                if (src !in readyModels) main.postDelayed(notice, 700)
-                tr.downloadModelIfNeeded(DownloadConditions.Builder().build())
+                ensureModel(src, name, tr)
                     .addOnSuccessListener {
-                        main.removeCallbacks(notice)
-                        readyModels.add(src)
                         tr.translate(text)
                             .addOnSuccessListener { out -> done(out, code) }
-                            .addOnFailureListener { done(null, code) }
+                            .addOnFailureListener { e ->
+                                toast("Error al traducir: ${e.message ?: e.javaClass.simpleName}")
+                                done(null, code)
+                            }
                     }
-                    .addOnFailureListener {
-                        main.removeCallbacks(notice)
-                        Toast.makeText(this, "Sin conexión para descargar $name", Toast.LENGTH_SHORT).show()
-                        done(null, code)
-                    }
+                    .addOnFailureListener { done(null, code) }
             }
             .addOnFailureListener { done(null, null) }
     }

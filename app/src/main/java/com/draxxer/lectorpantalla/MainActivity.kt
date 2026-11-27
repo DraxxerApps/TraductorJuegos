@@ -21,12 +21,19 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.common.model.RemoteModelManager
+import com.google.mlkit.nl.translate.TranslateLanguage
+import com.google.mlkit.nl.translate.TranslateRemoteModel
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var status: TextView
     private lateinit var history: TextView
     private lateinit var intervalBtn: Button
+    private lateinit var langStatus: TextView
+    private val models = RemoteModelManager.getInstance()
 
     private val projectionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
@@ -103,6 +110,21 @@ class MainActivity : ComponentActivity() {
             setTextColor(Color.parseColor("#9DBDB2"))
         })
 
+        // ---------- Idiomas ----------
+        root.addView(TextView(this).apply {
+            text = "Idiomas para traducir"
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#E7C27A"))
+            setPadding(0, dp(18), 0, dp(4))
+        })
+        langStatus = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.parseColor("#E6F2EC"))
+        }
+        root.addView(langStatus)
+        root.addView(button("Descargar español + inglés ahora") { downloadBasics() })
+
         root.addView(Switch(this).apply {
             text = "Leer en voz alta"
             textSize = 16f
@@ -155,6 +177,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refresh()
+        refreshLangs()
     }
 
     private fun refresh() {
@@ -165,6 +188,36 @@ class MainActivity : ComponentActivity() {
         history.text = if (h.isBlank()) "Aún no hay textos leídos." else
             // Lo más reciente arriba
             h.trim().split("\n\n").reversed().joinToString("\n\n")
+    }
+
+    /** Muestra qué diccionarios de traducción hay en el móvil. */
+    private fun refreshLangs() {
+        models.getDownloadedModels(TranslateRemoteModel::class.java)
+            .addOnSuccessListener { set ->
+                val names = set.map { m ->
+                    java.util.Locale.forLanguageTag(m.language)
+                        .getDisplayLanguage(java.util.Locale("es", "ES"))
+                }.sorted()
+                langStatus.text = if (names.isEmpty())
+                    "Descargados: ninguno todavía. Necesitas al menos español y el idioma del juego."
+                else "Descargados: ${names.joinToString(", ")}"
+            }
+            .addOnFailureListener { e ->
+                langStatus.text = "No puedo consultar los idiomas: ${e.message}"
+            }
+    }
+
+    private fun downloadBasics() {
+        langStatus.text = "Descargando español e inglés… (unos 30 MB cada uno, puede tardar 1-2 minutos)"
+        val cond = DownloadConditions.Builder().build()
+        val es = models.download(TranslateRemoteModel.Builder(TranslateLanguage.SPANISH).build(), cond)
+        val en = models.download(TranslateRemoteModel.Builder(TranslateLanguage.ENGLISH).build(), cond)
+        Tasks.whenAll(es, en)
+            .addOnSuccessListener { toast("Idiomas listos"); refreshLangs() }
+            .addOnFailureListener { e ->
+                langStatus.text = "Error al descargar: ${e.message ?: e.javaClass.simpleName}\n" +
+                    "Comprueba la conexión y que el móvil tenga los servicios de Google Play."
+            }
     }
 
     private fun updateInterval() {

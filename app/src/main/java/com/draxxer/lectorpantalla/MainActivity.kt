@@ -12,7 +12,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
+import android.view.ViewGroup
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.Spinner
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -91,7 +96,7 @@ class MainActivity : ComponentActivity() {
             setOnCheckedChangeListener { _, on -> Prefs.setTranslate(this@MainActivity, on) }
         })
         root.addView(TextView(this).apply {
-            text = "Detecta el idioma solo. La primera vez que aparece un idioma nuevo descarga su diccionario (unos 30 MB, necesita internet); después traduce sin conexión."
+            text = "Traduce del idioma que elijas abajo al español. La primera vez descarga su diccionario (unos 30 MB, necesita internet); después traduce sin conexión."
             textSize = 13f
             setTextColor(Color.parseColor("#9DBDB2"))
         })
@@ -110,20 +115,30 @@ class MainActivity : ComponentActivity() {
             setTextColor(Color.parseColor("#9DBDB2"))
         })
 
-        // ---------- Idiomas ----------
+        // ---------- Idioma del juego ----------
         root.addView(TextView(this).apply {
-            text = "Idiomas para traducir"
+            text = "Idioma del juego"
             textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#E7C27A"))
             setPadding(0, dp(18), 0, dp(4))
         })
+        root.addView(TextView(this).apply {
+            text = "Elige en qué idioma está el juego; se traducirá siempre al español."
+            textSize = 13f
+            setTextColor(Color.parseColor("#9DBDB2"))
+        })
+        root.addView(languageSpinner())
         langStatus = TextView(this).apply {
             textSize = 14f
             setTextColor(Color.parseColor("#E6F2EC"))
+            setPadding(0, dp(6), 0, dp(4))
         }
         root.addView(langStatus)
-        root.addView(button("Descargar español + inglés ahora") { downloadBasics() })
+        val langRow = LinearLayout(this)
+        langRow.addView(button("Descargar") { downloadSelected() })
+        langRow.addView(button("Borrar los que no uso") { deleteUnused() })
+        root.addView(langRow)
 
         root.addView(Switch(this).apply {
             text = "Leer en voz alta"
@@ -198,25 +213,87 @@ class MainActivity : ComponentActivity() {
                     java.util.Locale.forLanguageTag(m.language)
                         .getDisplayLanguage(java.util.Locale("es", "ES"))
                 }.sorted()
-                langStatus.text = if (names.isEmpty())
-                    "Descargados: ninguno todavía. Necesitas al menos español y el idioma del juego."
-                else "Descargados: ${names.joinToString(", ")}"
+                val src = Prefs.sourceLang(this)
+                val have = set.map { it.language }
+                val ready = TranslateLanguage.SPANISH in have &&
+                    (src == TranslateLanguage.ENGLISH || src in have)
+                langStatus.text = (if (ready) "✓ Listo para traducir ${langName(src)} → español."
+                    else "Falta descargar ${langName(src)} y/o español: pulsa Descargar.") +
+                    "\nEn el móvil: ${if (names.isEmpty()) "ninguno" else names.joinToString(", ")}"
             }
             .addOnFailureListener { e ->
                 langStatus.text = "No puedo consultar los idiomas: ${e.message}"
             }
     }
 
-    private fun downloadBasics() {
-        langStatus.text = "Descargando español e inglés… (unos 30 MB cada uno, puede tardar 1-2 minutos)"
+    private fun langName(code: String) =
+        java.util.Locale.forLanguageTag(code).getDisplayLanguage(java.util.Locale("es", "ES"))
+            .replaceFirstChar { it.uppercase() }.ifEmpty { code }
+
+    /** Desplegable con todos los idiomas que se pueden traducir al español. */
+    private fun languageSpinner(): Spinner {
+        val collator = java.text.Collator.getInstance(java.util.Locale("es", "ES"))
+        val codes = TranslateLanguage.getAllLanguages()
+            .filter { it != TranslateLanguage.SPANISH }
+            .sortedWith { a, b -> collator.compare(langName(a), langName(b)) }
+        val names = codes.map { langName(it) }
+
+        val adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, names) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                (super.getView(position, convertView, parent) as TextView).apply {
+                    setTextColor(Color.WHITE); textSize = 17f
+                }
+            override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
+                (super.getDropDownView(position, convertView, parent) as TextView).apply {
+                    setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor("#132B25"))
+                    setPadding(dp(16), dp(12), dp(16), dp(12))
+                }
+        }
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+
+        return Spinner(this).apply {
+            this.adapter = adapter
+            setPopupBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.parseColor("#132B25")))
+            setSelection(codes.indexOf(Prefs.sourceLang(this@MainActivity)).coerceAtLeast(0))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    val code = codes[pos]
+                    if (code == Prefs.sourceLang(this@MainActivity)) return
+                    Prefs.setSourceLang(this@MainActivity, code)
+                    downloadSelected()
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        }
+    }
+
+    /** Descarga el idioma elegido y el español (hacen falta los dos). */
+    private fun downloadSelected() {
+        val src = Prefs.sourceLang(this)
+        langStatus.text = "Descargando ${langName(src)} y español… (unos 30 MB cada uno, puede tardar 1-2 minutos)"
         val cond = DownloadConditions.Builder().build()
         val es = models.download(TranslateRemoteModel.Builder(TranslateLanguage.SPANISH).build(), cond)
-        val en = models.download(TranslateRemoteModel.Builder(TranslateLanguage.ENGLISH).build(), cond)
-        Tasks.whenAll(es, en)
-            .addOnSuccessListener { toast("Idiomas listos"); refreshLangs() }
+        val other = models.download(TranslateRemoteModel.Builder(src).build(), cond)
+        Tasks.whenAll(es, other)
+            .addOnSuccessListener { toast("${langName(src)} listo para traducir"); refreshLangs() }
             .addOnFailureListener { e ->
                 langStatus.text = "Error al descargar: ${e.message ?: e.javaClass.simpleName}\n" +
                     "Comprueba la conexión y que el móvil tenga los servicios de Google Play."
+            }
+    }
+
+    /** Borra los diccionarios que no hacen falta para liberar espacio. */
+    private fun deleteUnused() {
+        val keep = setOf(TranslateLanguage.SPANISH, TranslateLanguage.ENGLISH, Prefs.sourceLang(this))
+        models.getDownloadedModels(TranslateRemoteModel::class.java)
+            .addOnSuccessListener { set ->
+                val extra = set.filter { it.language !in keep }
+                if (extra.isEmpty()) { toast("No hay idiomas que borrar"); return@addOnSuccessListener }
+                Tasks.whenAllComplete(extra.map { models.deleteDownloadedModel(it) })
+                    .addOnCompleteListener {
+                        toast("Borrados ${extra.size} idiomas que no usas")
+                        refreshLangs()
+                    }
             }
     }
 

@@ -24,6 +24,11 @@ object Prefs {
     fun setOverText(ctx: Context, v: Boolean) =
         ctx.getSharedPreferences(NAME, 0).edit().putBoolean("overText", v).apply()
 
+    /** Idioma del juego (código ML Kit, p. ej. "en"). Se traduce siempre al español. */
+    fun sourceLang(ctx: Context) = ctx.getSharedPreferences(NAME, 0).getString("source", "en") ?: "en"
+    fun setSourceLang(ctx: Context, v: String) =
+        ctx.getSharedPreferences(NAME, 0).edit().putString("source", v).apply()
+
     fun interval(ctx: Context) = ctx.getSharedPreferences(NAME, 0).getInt("interval", 3)
     fun setInterval(ctx: Context, v: Int) =
         ctx.getSharedPreferences(NAME, 0).edit().putInt("interval", v).apply()

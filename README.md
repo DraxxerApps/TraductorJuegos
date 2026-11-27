@@ -14,8 +14,9 @@ App que se queda en segundo plano y lee el texto de la pantalla de tus juegos co
   - Los recuadros no bloquean el juego: los toques pasan a través.
   - En modo automático, las traducciones se actualizan solas cuando cambia el texto.
   - Si prefieres el cuadro de abajo, desactiva "Traducción encima de cada texto" en la app.
-- **Detecta el idioma** del texto y lo **traduce al español** automáticamente. El panel indica el idioma (por ejemplo, "Inglés → Español") y tiene un botón **Original** para ver el texto sin traducir.
-  - La primera vez que aparece un idioma, la app descarga su diccionario (unos 30 MB) y necesita internet. A partir de ahí traduce sin conexión.
+- **Traduce al español desde el idioma que elijas** en el desplegable "Idioma del juego". Por defecto está en inglés.
+  - Al elegir un idioma se descargan su diccionario y el de español (unos 30 MB cada uno, necesita internet). Después traduce sin conexión.
+  - La app muestra si está "✓ Listo para traducir". El botón "Borrar los que no uso" libera el espacio de los idiomas que no necesitas.
   - La traducción se puede desactivar en la app.
 - Opción de **leer en voz alta** en español (lee la traducción).
 - Funciona en vertical y en horizontal.

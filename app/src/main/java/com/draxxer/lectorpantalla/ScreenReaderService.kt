@@ -32,8 +32,6 @@ import androidx.core.content.IntentCompat
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.common.model.DownloadConditions
-import com.google.mlkit.nl.languageid.LanguageIdentification
-import com.google.mlkit.nl.languageid.LanguageIdentificationOptions
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
@@ -265,9 +263,6 @@ class ScreenReaderService : Service(), TextToSpeech.OnInitListener {
 
     // ---------- Idioma y traducción ----------
 
-    private val langId = LanguageIdentification.getClient(
-        LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.4f).build()
-    )
     private val translators = HashMap<String, Translator>()
     private val readyModels = HashSet<String>()
     /** Descargas en curso: todos los textos del mismo idioma esperan a la misma. */
@@ -317,51 +312,43 @@ class ScreenReaderService : Service(), TextToSpeech.OnInitListener {
         Locale.forLanguageTag(code).getDisplayLanguage(Locale("es", "ES"))
             .replaceFirstChar { it.uppercase() }.ifEmpty { code }
 
-    /** Detecta el idioma de un texto y lo traduce al español. Siempre llama a [done] una vez. */
+    /**
+     * Traduce un texto al español desde el idioma elegido en la app.
+     * Siempre llama a [done] una sola vez.
+     */
     private fun translateOne(text: String, done: (String?, String?) -> Unit) {
-        langId.identifyLanguage(text)
-            .addOnSuccessListener { code ->
-                if (code == "und" || code == "es" || code.startsWith("es-")) {
-                    done(null, if (code == "und") null else "es"); return@addOnSuccessListener
-                }
-                val src = TranslateLanguage.fromLanguageTag(code)
-                if (src == null) { done(null, code); return@addOnSuccessListener }
-                val tr = translators.getOrPut(src) {
-                    Translation.getClient(
-                        TranslatorOptions.Builder()
-                            .setSourceLanguage(src)
-                            .setTargetLanguage(TranslateLanguage.SPANISH)
-                            .build()
-                    )
-                }
-                val name = langName(code)
-                ensureModel(src, name, tr)
-                    .addOnSuccessListener {
-                        tr.translate(text)
-                            .addOnSuccessListener { out -> done(out, code) }
-                            .addOnFailureListener { e ->
-                                toast("Error al traducir: ${e.message ?: e.javaClass.simpleName}")
-                                done(null, code)
-                            }
+        val src = Prefs.sourceLang(this)
+        val tr = translators.getOrPut(src) {
+            Translation.getClient(
+                TranslatorOptions.Builder()
+                    .setSourceLanguage(src)
+                    .setTargetLanguage(TranslateLanguage.SPANISH)
+                    .build()
+            )
+        }
+        ensureModel(src, langName(src), tr)
+            .addOnSuccessListener {
+                tr.translate(text)
+                    .addOnSuccessListener { out -> done(out, src) }
+                    .addOnFailureListener { e ->
+                        toast("Error al traducir: ${e.message ?: e.javaClass.simpleName}")
+                        done(null, src)
                     }
-                    .addOnFailureListener { done(null, code) }
             }
-            .addOnFailureListener { done(null, null) }
+            .addOnFailureListener { done(null, src) }
     }
 
     private fun deliver(results: List<Result>) {
         val shown = results.joinToString("\n") { it.translated ?: it.block.text }
         val original = results.joinToString("\n") { it.block.text }
         val translatedAny = results.any { it.translated != null }
-        // Idioma principal: el que más bloques tiene.
         val mainLang = results.mapNotNull { it.lang }.groupingBy { it }.eachCount()
             .maxByOrNull { it.value }?.key
         val title = when {
             !Prefs.translate(this) -> null
-            mainLang == null -> "Idioma no detectado"
-            mainLang == "es" -> "Español"
+            mainLang == null -> null
             translatedAny -> "${langName(mainLang)} → Español"
-            else -> "${langName(mainLang)}: no se puede traducir"
+            else -> "${langName(mainLang)}: no se pudo traducir"
         }
 
         HistoryStore.add(this, buildString {
@@ -445,7 +432,6 @@ class ScreenReaderService : Service(), TextToSpeech.OnInitListener {
         projection?.stop()
         tts?.shutdown()
         recognizer.close()
-        langId.close()
         translators.values.forEach { it.close() }
         translators.clear()
         if (::bgThread.isInitialized) bgThread.quitSafely()

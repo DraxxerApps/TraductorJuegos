@@ -30,7 +30,6 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     // OCR dentro del móvil (alfabeto latino, modelo incluido: funciona sin internet)
     implementation("com.google.mlkit:text-recognition:16.0.1")
-    // Detectar el idioma y traducir al español, también dentro del móvil
-    implementation("com.google.mlkit:language-id:17.0.6")
+    // Traducir al español dentro del móvil
     implementation("com.google.mlkit:translate:17.0.3")
 }

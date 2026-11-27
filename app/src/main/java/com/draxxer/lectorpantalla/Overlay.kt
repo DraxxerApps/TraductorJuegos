@@ -72,6 +72,28 @@ class Overlay(
         setPadding(dp(14), dp(12), dp(14), dp(12))
     }
 
+    private val header = TextView(ctx).apply {
+        textSize = 13f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(aqua)
+        setPadding(dp(14), dp(10), dp(14), 0)
+        visibility = View.GONE
+    }
+
+    private var mainText = ""
+    private var originalText: String? = null
+    private var showingOriginal = false
+
+    private val toggleBtn = Button(ctx).apply {
+        text = "Original"
+        visibility = View.GONE
+        setOnClickListener {
+            showingOriginal = !showingOriginal
+            panelText.text = if (showingOriginal) originalText else mainText
+            text = if (showingOriginal) "Traducción" else "Original"
+        }
+    }
+
     private val panel = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         background = GradientDrawable().apply {
@@ -79,14 +101,16 @@ class Overlay(
             setColor(Color.parseColor("#E60C1D19"))
             setStroke(dp(1), aqua)
         }
+        addView(header)
         addView(ScrollView(ctx).apply { addView(panelText) },
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(170)))
         val row = LinearLayout(ctx).apply { gravity = Gravity.END }
+        row.addView(toggleBtn)
         row.addView(Button(ctx).apply {
             text = "Copiar"
             setOnClickListener {
                 val cm = ctx.getSystemService(ClipboardManager::class.java)
-                cm.setPrimaryClip(ClipData.newPlainText("texto", panelText.text))
+                cm.setPrimaryClip(ClipData.newPlainText("texto", panelText.text.toString()))
                 Toast.makeText(ctx, "Texto copiado", Toast.LENGTH_SHORT).show()
             }
         })
@@ -145,8 +169,19 @@ class Overlay(
         }
     }
 
-    fun showText(text: String) {
+    /** Mensaje simple (avisos, errores). */
+    fun showText(text: String) = showResult(text, null, null)
+
+    /** Resultado: texto principal (traducción), original opcional y cabecera con el idioma. */
+    fun showResult(text: String, original: String?, title: String?) {
+        mainText = text
+        originalText = original
+        showingOriginal = false
         panelText.text = text
+        header.text = title ?: ""
+        header.visibility = if (title.isNullOrEmpty()) View.GONE else View.VISIBLE
+        toggleBtn.text = "Original"
+        toggleBtn.visibility = if (original != null) View.VISIBLE else View.GONE
         if (!panelShown) {
             wm.addView(panel, panelParams)
             panelShown = true

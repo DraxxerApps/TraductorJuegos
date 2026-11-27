@@ -76,6 +76,20 @@ class MainActivity : ComponentActivity() {
         })
 
         root.addView(Switch(this).apply {
+            text = "Traducir al español"
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            isChecked = Prefs.translate(this@MainActivity)
+            setPadding(0, dp(14), 0, dp(2))
+            setOnCheckedChangeListener { _, on -> Prefs.setTranslate(this@MainActivity, on) }
+        })
+        root.addView(TextView(this).apply {
+            text = "Detecta el idioma solo. La primera vez que aparece un idioma nuevo descarga su diccionario (unos 30 MB, necesita internet); después traduce sin conexión."
+            textSize = 13f
+            setTextColor(Color.parseColor("#9DBDB2"))
+        })
+
+        root.addView(Switch(this).apply {
             text = "Leer en voz alta"
             textSize = 16f
             setTextColor(Color.WHITE)

@@ -9,7 +9,10 @@ App que se queda en segundo plano y lee el texto de la pantalla de tus juegos co
   - **Pulsación larga:** activa o para el **modo automático**. La burbuja se pone naranja y lee cada X segundos. Solo te avisa cuando el texto cambia.
 - El texto aparece en un **panel** abajo, con botones para **Copiar** y **Cerrar**.
 - Guarda todo en un **historial** con fecha y hora, que puedes ver, copiar o borrar desde la app.
-- Opción de **leer en voz alta** en español.
+- **Detecta el idioma** del texto y lo **traduce al español** automáticamente. El panel indica el idioma (por ejemplo, "Inglés → Español") y tiene un botón **Original** para ver el texto sin traducir.
+  - La primera vez que aparece un idioma, la app descarga su diccionario (unos 30 MB) y necesita internet. A partir de ahí traduce sin conexión.
+  - La traducción se puede desactivar en la app.
+- Opción de **leer en voz alta** en español (lee la traducción).
 - Funciona en vertical y en horizontal.
 
 ## Cómo instalarla

@@ -15,6 +15,10 @@ object Prefs {
     fun setSpeak(ctx: Context, v: Boolean) =
         ctx.getSharedPreferences(NAME, 0).edit().putBoolean("speak", v).apply()
 
+    fun translate(ctx: Context) = ctx.getSharedPreferences(NAME, 0).getBoolean("translate", true)
+    fun setTranslate(ctx: Context, v: Boolean) =
+        ctx.getSharedPreferences(NAME, 0).edit().putBoolean("translate", v).apply()
+
     fun interval(ctx: Context) = ctx.getSharedPreferences(NAME, 0).getInt("interval", 3)
     fun setInterval(ctx: Context, v: Int) =
         ctx.getSharedPreferences(NAME, 0).edit().putInt("interval", v).apply()

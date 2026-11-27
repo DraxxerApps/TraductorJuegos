@@ -27,6 +27,13 @@ import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.IntentCompat
+import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.nl.languageid.LanguageIdentification
+import com.google.mlkit.nl.languageid.LanguageIdentificationOptions
+import com.google.mlkit.nl.translate.TranslateLanguage
+import com.google.mlkit.nl.translate.Translation
+import com.google.mlkit.nl.translate.Translator
+import com.google.mlkit.nl.translate.TranslatorOptions
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -199,7 +206,13 @@ class ScreenReaderService : Service(), TextToSpeech.OnInitListener {
                 return@postDelayed
             }
             recognizer.process(InputImage.fromBitmap(bmp, 0))
-                .addOnSuccessListener { res -> handleText(res.text.trim(), manual) }
+                .addOnSuccessListener { res ->
+                    // Une las líneas de cada bloque para que las frases se traduzcan enteras.
+                    val text = res.textBlocks.joinToString("\n") { b ->
+                        b.lines.joinToString(" ") { it.text.trim() }
+                    }.trim()
+                    handleText(text, manual)
+                }
                 .addOnFailureListener { if (manual) overlay?.showText("No he podido leer la pantalla.") }
                 .addOnCompleteListener { bmp.recycle(); busy = false }
         }, 250)
@@ -215,10 +228,79 @@ class ScreenReaderService : Service(), TextToSpeech.OnInitListener {
         // En modo automático solo avisa cuando el texto cambia.
         if (!manual && normalize(text) == normalize(lastText)) return
         lastText = text
-        HistoryStore.add(this, text)
-        overlay?.showText(text)
+        if (!Prefs.translate(this)) {
+            deliver(text, null, null)
+            return
+        }
+        langId.identifyLanguage(text)
+            .addOnSuccessListener { code -> routeByLanguage(code, text) }
+            .addOnFailureListener { deliver(text, null, "Idioma no detectado") }
+    }
+
+    // ---------- Idioma y traducción ----------
+
+    private val langId = LanguageIdentification.getClient(
+        LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.4f).build()
+    )
+    private val translators = HashMap<String, Translator>()
+
+    private fun langName(code: String): String =
+        Locale.forLanguageTag(code).getDisplayLanguage(Locale("es", "ES"))
+            .replaceFirstChar { it.uppercase() }.ifEmpty { code }
+
+    private fun routeByLanguage(code: String, text: String) {
+        if (code == "und") {
+            deliver(text, null, "Idioma no detectado")
+            return
+        }
+        val name = langName(code)
+        if (code == "es" || code.startsWith("es-")) {
+            deliver(text, null, "Español")
+            return
+        }
+        val src = TranslateLanguage.fromLanguageTag(code)
+        if (src == null) {
+            deliver(text, null, "$name: no se puede traducir")
+            return
+        }
+        translate(src, name, text)
+    }
+
+    private fun translate(src: String, name: String, text: String) {
+        val tr = translators.getOrPut(src) {
+            Translation.getClient(
+                TranslatorOptions.Builder()
+                    .setSourceLanguage(src)
+                    .setTargetLanguage(TranslateLanguage.SPANISH)
+                    .build()
+            )
+        }
+        // Si tarda, es que está descargando el idioma (solo pasa la primera vez).
+        val downloading = Runnable { overlay?.showText("Descargando $name para traducir (solo la primera vez, necesita internet)…") }
+        main.postDelayed(downloading, 700)
+        tr.downloadModelIfNeeded(DownloadConditions.Builder().build())
+            .addOnSuccessListener {
+                main.removeCallbacks(downloading)
+                tr.translate(text)
+                    .addOnSuccessListener { out -> deliver(out, text, "$name → Español") }
+                    .addOnFailureListener { deliver(text, null, "$name: no se pudo traducir") }
+            }
+            .addOnFailureListener {
+                main.removeCallbacks(downloading)
+                deliver(text, null, "$name: sin conexión para descargar el idioma")
+            }
+    }
+
+    private fun deliver(shown: String, original: String?, title: String?) {
+        val entry = buildString {
+            if (title != null) append("[$title]\n")
+            append(shown)
+            if (original != null) append("\n— Original —\n").append(original)
+        }
+        HistoryStore.add(this, entry)
+        overlay?.showResult(shown, original, title)
         if (Prefs.speak(this) && ttsReady) {
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "lectura")
+            tts?.speak(shown, TextToSpeech.QUEUE_FLUSH, null, "lectura")
         }
     }
 
@@ -277,6 +359,9 @@ class ScreenReaderService : Service(), TextToSpeech.OnInitListener {
         projection?.stop()
         tts?.shutdown()
         recognizer.close()
+        langId.close()
+        translators.values.forEach { it.close() }
+        translators.clear()
         if (::bgThread.isInitialized) bgThread.quitSafely()
         super.onDestroy()
     }

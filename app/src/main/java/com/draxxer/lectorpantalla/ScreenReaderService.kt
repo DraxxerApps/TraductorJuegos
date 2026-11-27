@@ -1,0 +1,283 @@
+package com.draxxer.lectorpantalla
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.Image
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.util.DisplayMetrics
+import android.view.WindowManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.IntentCompat
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.util.Locale
+
+/**
+ * Servicio en segundo plano: mantiene la captura de pantalla (con permiso del usuario),
+ * lee el texto con ML Kit y lo muestra en la burbuja flotante.
+ */
+class ScreenReaderService : Service(), TextToSpeech.OnInitListener {
+
+    companion object {
+        const val EXTRA_CODE = "code"
+        const val EXTRA_DATA = "data"
+        const val ACTION_STOP = "com.draxxer.lectorpantalla.STOP"
+        private const val CHANNEL = "lector"
+        private const val NOTIF_ID = 1
+        @Volatile var running = false
+    }
+
+    private var projection: MediaProjection? = null
+    private var display: VirtualDisplay? = null
+    private var reader: ImageReader? = null
+    private var lastImage: Image? = null
+    private val lock = Any()
+    private var curW = 0
+    private var curH = 0
+
+    private lateinit var bgThread: HandlerThread
+    private lateinit var bg: Handler
+    private val main = Handler(Looper.getMainLooper())
+
+    private var overlay: Overlay? = null
+    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+
+    private var auto = false
+    private var busy = false
+    private var lastText = ""
+
+    private val autoTick = object : Runnable {
+        override fun run() {
+            if (!auto) return
+            capture(manual = false)
+            main.postDelayed(this, Prefs.interval(this@ScreenReaderService) * 1000L)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (running) return START_NOT_STICKY
+
+        // 1) Primero la notificación en primer plano (obligatorio antes de capturar).
+        ServiceCompat.startForeground(
+            this, NOTIF_ID, buildNotification(),
+            if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
+        )
+
+        val code = intent?.getIntExtra(EXTRA_CODE, 0) ?: 0
+        val data = intent?.let { IntentCompat.getParcelableExtra(it, EXTRA_DATA, Intent::class.java) }
+        if (data == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        bgThread = HandlerThread("captura").also { it.start() }
+        bg = Handler(bgThread.looper)
+
+        // 2) Permiso de captura que el usuario aceptó en la pantalla principal.
+        val mpm = getSystemService(MediaProjectionManager::class.java)
+        val proj = mpm.getMediaProjection(code, data)
+        projection = proj
+        proj.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() { main.post { stopSelf() } }
+        }, main)
+
+        startDisplay(proj)
+
+        overlay = Overlay(this, onTap = { capture(manual = true) }, onLongPress = { toggleAuto() })
+        tts = TextToSpeech(this, this)
+        running = true
+        return START_NOT_STICKY
+    }
+
+    // ---------- Captura ----------
+
+    private fun screenSize(): Triple<Int, Int, Int> {
+        val wm = getSystemService(WindowManager::class.java)
+        val dpi = resources.displayMetrics.densityDpi
+        return if (Build.VERSION.SDK_INT >= 30) {
+            val b = wm.currentWindowMetrics.bounds
+            Triple(b.width(), b.height(), dpi)
+        } else {
+            val m = DisplayMetrics()
+            @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(m)
+            Triple(m.widthPixels, m.heightPixels, dpi)
+        }
+    }
+
+    private fun newReader(w: Int, h: Int): ImageReader {
+        val r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
+        r.setOnImageAvailableListener({ rd ->
+            val img = try { rd.acquireLatestImage() } catch (e: IllegalStateException) { null }
+                ?: return@setOnImageAvailableListener
+            synchronized(lock) {
+                lastImage?.close()
+                lastImage = img
+            }
+        }, bg)
+        curW = w; curH = h
+        return r
+    }
+
+    private fun startDisplay(proj: MediaProjection) {
+        val (w, h, dpi) = screenSize()
+        val r = newReader(w, h)
+        reader = r
+        display = proj.createVirtualDisplay(
+            "lector", w, h, dpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            r.surface, null, bg
+        )
+    }
+
+    /** Si el juego gira a horizontal, ajusta el tamaño de la captura. */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val vd = display ?: return
+        val (w, h, dpi) = screenSize()
+        if (w == curW && h == curH) return
+        val old = reader
+        synchronized(lock) { lastImage?.close(); lastImage = null }
+        val r = newReader(w, h)
+        reader = r
+        vd.resize(w, h, dpi)
+        vd.surface = r.surface
+        old?.close()
+    }
+
+    private fun Image.toBitmap(): Bitmap {
+        val plane = planes[0]
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+        val padded = Bitmap.createBitmap(rowStride / pixelStride, height, Bitmap.Config.ARGB_8888)
+        plane.buffer.rewind()
+        padded.copyPixelsFromBuffer(plane.buffer)
+        if (padded.width == width) return padded
+        val exact = Bitmap.createBitmap(padded, 0, 0, width, height)
+        padded.recycle()
+        return exact
+    }
+
+    private fun capture(manual: Boolean) {
+        if (busy) return
+        busy = true
+        overlay?.hideForCapture()
+        // Damos un momento para que la burbuja desaparezca de la imagen.
+        main.postDelayed({
+            val bmp = synchronized(lock) { lastImage?.let { runCatching { it.toBitmap() }.getOrNull() } }
+            overlay?.restoreAfterCapture()
+            if (bmp == null) {
+                busy = false
+                if (manual) overlay?.showText("Aún no hay imagen de la pantalla. Prueba otra vez.")
+                return@postDelayed
+            }
+            recognizer.process(InputImage.fromBitmap(bmp, 0))
+                .addOnSuccessListener { res -> handleText(res.text.trim(), manual) }
+                .addOnFailureListener { if (manual) overlay?.showText("No he podido leer la pantalla.") }
+                .addOnCompleteListener { bmp.recycle(); busy = false }
+        }, 250)
+    }
+
+    private fun normalize(s: String) = s.replace(Regex("\\s+"), " ").trim()
+
+    private fun handleText(text: String, manual: Boolean) {
+        if (text.isEmpty()) {
+            if (manual) overlay?.showText("No he encontrado texto en la pantalla.")
+            return
+        }
+        // En modo automático solo avisa cuando el texto cambia.
+        if (!manual && normalize(text) == normalize(lastText)) return
+        lastText = text
+        HistoryStore.add(this, text)
+        overlay?.showText(text)
+        if (Prefs.speak(this) && ttsReady) {
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "lectura")
+        }
+    }
+
+    private fun toggleAuto() {
+        auto = !auto
+        overlay?.setAuto(auto)
+        main.removeCallbacks(autoTick)
+        if (auto) main.post(autoTick)
+    }
+
+    // ---------- Voz ----------
+
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            tts?.language = Locale("es", "ES")
+            ttsReady = true
+        }
+    }
+
+    // ---------- Notificación ----------
+
+    private fun buildNotification(): Notification {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL, "Lector de pantalla", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val stop = PendingIntent.getService(
+            this, 1,
+            Intent(this, ScreenReaderService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val open = PendingIntent.getActivity(
+            this, 2, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setContentTitle("Lector de pantalla activo")
+            .setContentText("Toca la burbuja para leer. Mantén pulsado para modo automático.")
+            .setContentIntent(open)
+            .addAction(0, "Detener", stop)
+            .setOngoing(true)
+            .build()
+    }
+
+    override fun onDestroy() {
+        running = false
+        auto = false
+        main.removeCallbacksAndMessages(null)
+        overlay?.remove()
+        display?.release()
+        reader?.close()
+        synchronized(lock) { lastImage?.close(); lastImage = null }
+        projection?.stop()
+        tts?.shutdown()
+        recognizer.close()
+        if (::bgThread.isInitialized) bgThread.quitSafely()
+        super.onDestroy()
+    }
+}

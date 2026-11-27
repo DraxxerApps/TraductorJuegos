@@ -90,6 +90,20 @@ class MainActivity : ComponentActivity() {
         })
 
         root.addView(Switch(this).apply {
+            text = "Traducción encima de cada texto"
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            isChecked = Prefs.overText(this@MainActivity)
+            setPadding(0, dp(14), 0, dp(2))
+            setOnCheckedChangeListener { _, on -> Prefs.setOverText(this@MainActivity, on) }
+        })
+        root.addView(TextView(this).apply {
+            text = "Activado: cada traducción aparece en su sitio sobre el juego (toca la burbuja ✕ para quitarlas). Desactivado: todo sale en el cuadro de abajo."
+            textSize = 13f
+            setTextColor(Color.parseColor("#9DBDB2"))
+        })
+
+        root.addView(Switch(this).apply {
             text = "Leer en voz alta"
             textSize = 16f
             setTextColor(Color.WHITE)

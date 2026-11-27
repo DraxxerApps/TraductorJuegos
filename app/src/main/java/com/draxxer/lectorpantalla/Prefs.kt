@@ -19,6 +19,11 @@ object Prefs {
     fun setTranslate(ctx: Context, v: Boolean) =
         ctx.getSharedPreferences(NAME, 0).edit().putBoolean("translate", v).apply()
 
+    /** true: traducción encima de cada texto. false: en el cuadro de abajo. */
+    fun overText(ctx: Context) = ctx.getSharedPreferences(NAME, 0).getBoolean("overText", true)
+    fun setOverText(ctx: Context, v: Boolean) =
+        ctx.getSharedPreferences(NAME, 0).edit().putBoolean("overText", v).apply()
+
     fun interval(ctx: Context) = ctx.getSharedPreferences(NAME, 0).getInt("interval", 3)
     fun setInterval(ctx: Context, v: Int) =
         ctx.getSharedPreferences(NAME, 0).edit().putInt("interval", v).apply()

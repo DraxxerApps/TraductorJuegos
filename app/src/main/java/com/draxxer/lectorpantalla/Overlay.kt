@@ -134,6 +134,64 @@ class Overlay(
 
     private var panelShown = false
 
+    // ---------- Capa de traducciones encima del juego ----------
+
+    private val layer = TranslationLayer(ctx)
+    private var layerShown = false
+
+    @Suppress("DEPRECATION")
+    private val layerParams = WindowManager.LayoutParams(
+        WindowManager.LayoutParams.MATCH_PARENT,
+        WindowManager.LayoutParams.MATCH_PARENT, type,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+        PixelFormat.TRANSLUCENT
+    ).apply {
+        gravity = Gravity.TOP or Gravity.START
+        // Android 12+ solo deja pasar los toques al juego si la capa no es del todo opaca.
+        alpha = 0.8f
+        if (Build.VERSION.SDK_INT >= 28) {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        if (Build.VERSION.SDK_INT >= 30) setFitInsetsTypes(0)
+    }
+
+    private var auto = false
+
+    private fun refreshBubble() {
+        when {
+            auto -> { bubble.text = "▶"; bubbleBg.setColor(amber) }
+            layerShown -> { bubble.text = "✕"; bubbleBg.setColor(Color.WHITE) }
+            else -> { bubble.text = "Aa"; bubbleBg.setColor(aqua) }
+        }
+    }
+
+    fun showBoxes(items: List<TranslationLayer.Item>) {
+        hidePanel()
+        if (items.isEmpty()) { clearBoxes(); return }
+        layer.setItems(items)
+        if (!layerShown) {
+            wm.addView(layer, layerParams)
+            layerShown = true
+            // La burbuja tiene que quedar por encima de la capa.
+            runCatching { wm.removeView(bubble); wm.addView(bubble, bubbleParams) }
+        }
+        refreshBubble()
+    }
+
+    fun clearBoxes() {
+        if (layerShown) {
+            runCatching { wm.removeView(layer) }
+            layerShown = false
+        }
+        layer.setItems(emptyList())
+        refreshBubble()
+    }
+
+    fun hasBoxes() = layerShown
+
     init {
         attachDrag()
         wm.addView(bubble, bubbleParams)
@@ -174,6 +232,7 @@ class Overlay(
 
     /** Resultado: texto principal (traducción), original opcional y cabecera con el idioma. */
     fun showResult(text: String, original: String?, title: String?) {
+        if (layerShown) clearBoxes()
         mainText = text
         originalText = original
         showingOriginal = false
@@ -199,20 +258,23 @@ class Overlay(
     fun hideForCapture() {
         bubble.visibility = View.INVISIBLE
         panel.visibility = View.INVISIBLE
+        layer.visibility = View.INVISIBLE
     }
 
     fun restoreAfterCapture() {
         bubble.visibility = View.VISIBLE
         panel.visibility = View.VISIBLE
+        layer.visibility = View.VISIBLE
     }
 
     fun setAuto(on: Boolean) {
-        bubble.text = if (on) "▶" else "Aa"
-        bubbleBg.setColor(if (on) amber else aqua)
+        auto = on
+        refreshBubble()
     }
 
     fun remove() {
         runCatching { wm.removeView(bubble) }
         hidePanel()
+        clearBoxes()
     }
 }

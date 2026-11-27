@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
@@ -24,6 +25,7 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.util.DisplayMetrics
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.IntentCompat
@@ -118,7 +120,7 @@ class ScreenReaderService : Service(), TextToSpeech.OnInitListener {
 
         startDisplay(proj)
 
-        overlay = Overlay(this, onTap = { capture(manual = true) }, onLongPress = { toggleAuto() })
+        overlay = Overlay(this, onTap = { onBubbleTap() }, onLongPress = { toggleAuto() })
         tts = TextToSpeech(this, this)
         running = true
         return START_NOT_STICKY
@@ -170,6 +172,8 @@ class ScreenReaderService : Service(), TextToSpeech.OnInitListener {
         val vd = display ?: return
         val (w, h, dpi) = screenSize()
         if (w == curW && h == curH) return
+        overlay?.clearBoxes()
+        lastText = ""
         val old = reader
         synchronized(lock) { lastImage?.close(); lastImage = null }
         val r = newReader(w, h)
@@ -207,34 +211,54 @@ class ScreenReaderService : Service(), TextToSpeech.OnInitListener {
             }
             recognizer.process(InputImage.fromBitmap(bmp, 0))
                 .addOnSuccessListener { res ->
-                    // Une las líneas de cada bloque para que las frases se traduzcan enteras.
-                    val text = res.textBlocks.joinToString("\n") { b ->
-                        b.lines.joinToString(" ") { it.text.trim() }
-                    }.trim()
-                    handleText(text, manual)
+                    // Cada bloque de texto por separado, con su posición en pantalla.
+                    // Se unen las líneas de cada bloque para traducir frases completas.
+                    val blocks = res.textBlocks.mapNotNull { b ->
+                        val box = b.boundingBox ?: return@mapNotNull null
+                        val t = b.lines.joinToString(" ") { it.text.trim() }.trim()
+                        if (t.length < 2) null else Block(Rect(box), t, b.lines.size.coerceAtLeast(1))
+                    }
+                    handleBlocks(blocks, manual)
                 }
                 .addOnFailureListener { if (manual) overlay?.showText("No he podido leer la pantalla.") }
                 .addOnCompleteListener { bmp.recycle(); busy = false }
         }, 250)
     }
 
+    /** Un trozo de texto detectado: dónde está, qué pone y cuántas líneas ocupa. */
+    data class Block(val rect: Rect, val text: String, val lines: Int)
+
+    /** Resultado de un bloque: traducción (o null si no hacía falta) e idioma detectado. */
+    private data class Result(val block: Block, val translated: String?, val lang: String?)
+
     private fun normalize(s: String) = s.replace(Regex("\\s+"), " ").trim()
 
-    private fun handleText(text: String, manual: Boolean) {
-        if (text.isEmpty()) {
-            if (manual) overlay?.showText("No he encontrado texto en la pantalla.")
+    private fun handleBlocks(blocks: List<Block>, manual: Boolean) {
+        val joined = blocks.joinToString("\n") { it.text }
+        if (blocks.isEmpty()) {
+            if (!manual) {
+                // En automático, si ya no hay texto, se quitan las traducciones viejas.
+                if (lastText.isNotEmpty()) { lastText = ""; overlay?.clearBoxes() }
+            } else overlay?.showText("No he encontrado texto en la pantalla.")
             return
         }
-        // En modo automático solo avisa cuando el texto cambia.
-        if (!manual && normalize(text) == normalize(lastText)) return
-        lastText = text
+        // En modo automático solo actúa cuando el texto cambia.
+        if (!manual && normalize(joined) == normalize(lastText)) return
+        lastText = joined
+
         if (!Prefs.translate(this)) {
-            deliver(text, null, null)
+            deliver(blocks.map { Result(it, null, null) })
             return
         }
-        langId.identifyLanguage(text)
-            .addOnSuccessListener { code -> routeByLanguage(code, text) }
-            .addOnFailureListener { deliver(text, null, "Idioma no detectado") }
+        val results = arrayOfNulls<Result>(blocks.size)
+        var pending = blocks.size
+        blocks.forEachIndexed { i, b ->
+            translateOne(b.text) { translated, lang ->
+                results[i] = Result(b, translated, lang)
+                pending--
+                if (pending == 0) deliver(results.filterNotNull())
+            }
+        }
     }
 
     // ---------- Idioma y traducción ----------
@@ -243,65 +267,90 @@ class ScreenReaderService : Service(), TextToSpeech.OnInitListener {
         LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.4f).build()
     )
     private val translators = HashMap<String, Translator>()
+    private val readyModels = HashSet<String>()
 
     private fun langName(code: String): String =
         Locale.forLanguageTag(code).getDisplayLanguage(Locale("es", "ES"))
             .replaceFirstChar { it.uppercase() }.ifEmpty { code }
 
-    private fun routeByLanguage(code: String, text: String) {
-        if (code == "und") {
-            deliver(text, null, "Idioma no detectado")
-            return
-        }
-        val name = langName(code)
-        if (code == "es" || code.startsWith("es-")) {
-            deliver(text, null, "Español")
-            return
-        }
-        val src = TranslateLanguage.fromLanguageTag(code)
-        if (src == null) {
-            deliver(text, null, "$name: no se puede traducir")
-            return
-        }
-        translate(src, name, text)
+    /** Detecta el idioma de un texto y lo traduce al español. Siempre llama a [done] una vez. */
+    private fun translateOne(text: String, done: (String?, String?) -> Unit) {
+        langId.identifyLanguage(text)
+            .addOnSuccessListener { code ->
+                if (code == "und" || code == "es" || code.startsWith("es-")) {
+                    done(null, if (code == "und") null else "es"); return@addOnSuccessListener
+                }
+                val src = TranslateLanguage.fromLanguageTag(code)
+                if (src == null) { done(null, code); return@addOnSuccessListener }
+                val tr = translators.getOrPut(src) {
+                    Translation.getClient(
+                        TranslatorOptions.Builder()
+                            .setSourceLanguage(src)
+                            .setTargetLanguage(TranslateLanguage.SPANISH)
+                            .build()
+                    )
+                }
+                val name = langName(code)
+                val notice = Runnable {
+                    Toast.makeText(this, "Descargando $name para traducir (solo la primera vez)…", Toast.LENGTH_LONG).show()
+                }
+                if (src !in readyModels) main.postDelayed(notice, 700)
+                tr.downloadModelIfNeeded(DownloadConditions.Builder().build())
+                    .addOnSuccessListener {
+                        main.removeCallbacks(notice)
+                        readyModels.add(src)
+                        tr.translate(text)
+                            .addOnSuccessListener { out -> done(out, code) }
+                            .addOnFailureListener { done(null, code) }
+                    }
+                    .addOnFailureListener {
+                        main.removeCallbacks(notice)
+                        Toast.makeText(this, "Sin conexión para descargar $name", Toast.LENGTH_SHORT).show()
+                        done(null, code)
+                    }
+            }
+            .addOnFailureListener { done(null, null) }
     }
 
-    private fun translate(src: String, name: String, text: String) {
-        val tr = translators.getOrPut(src) {
-            Translation.getClient(
-                TranslatorOptions.Builder()
-                    .setSourceLanguage(src)
-                    .setTargetLanguage(TranslateLanguage.SPANISH)
-                    .build()
-            )
+    private fun deliver(results: List<Result>) {
+        val shown = results.joinToString("\n") { it.translated ?: it.block.text }
+        val original = results.joinToString("\n") { it.block.text }
+        val translatedAny = results.any { it.translated != null }
+        // Idioma principal: el que más bloques tiene.
+        val mainLang = results.mapNotNull { it.lang }.groupingBy { it }.eachCount()
+            .maxByOrNull { it.value }?.key
+        val title = when {
+            !Prefs.translate(this) -> null
+            mainLang == null -> "Idioma no detectado"
+            mainLang == "es" -> "Español"
+            translatedAny -> "${langName(mainLang)} → Español"
+            else -> "${langName(mainLang)}: no se puede traducir"
         }
-        // Si tarda, es que está descargando el idioma (solo pasa la primera vez).
-        val downloading = Runnable { overlay?.showText("Descargando $name para traducir (solo la primera vez, necesita internet)…") }
-        main.postDelayed(downloading, 700)
-        tr.downloadModelIfNeeded(DownloadConditions.Builder().build())
-            .addOnSuccessListener {
-                main.removeCallbacks(downloading)
-                tr.translate(text)
-                    .addOnSuccessListener { out -> deliver(out, text, "$name → Español") }
-                    .addOnFailureListener { deliver(text, null, "$name: no se pudo traducir") }
-            }
-            .addOnFailureListener {
-                main.removeCallbacks(downloading)
-                deliver(text, null, "$name: sin conexión para descargar el idioma")
-            }
-    }
 
-    private fun deliver(shown: String, original: String?, title: String?) {
-        val entry = buildString {
+        HistoryStore.add(this, buildString {
             if (title != null) append("[$title]\n")
             append(shown)
-            if (original != null) append("\n— Original —\n").append(original)
+            if (translatedAny) append("\n— Original —\n").append(original)
+        })
+
+        if (Prefs.overText(this)) {
+            // Cada traducción encima de su texto original.
+            overlay?.showBoxes(results.map {
+                TranslationLayer.Item(it.block.rect, it.translated ?: it.block.text, it.block.lines)
+            })
+        } else {
+            overlay?.showResult(shown, if (translatedAny) original else null, title)
         }
-        HistoryStore.add(this, entry)
-        overlay?.showResult(shown, original, title)
+
         if (Prefs.speak(this) && ttsReady) {
             tts?.speak(shown, TextToSpeech.QUEUE_FLUSH, null, "lectura")
         }
+    }
+
+    /** Toque en la burbuja: si hay traducciones encima del juego, las quita; si no, traduce. */
+    private fun onBubbleTap() {
+        val o = overlay ?: return
+        if (!auto && o.hasBoxes()) o.clearBoxes() else capture(manual = true)
     }
 
     private fun toggleAuto() {
